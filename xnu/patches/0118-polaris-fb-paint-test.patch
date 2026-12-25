@@ -1,0 +1,30 @@
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -258,6 +258,27 @@
+ 		for (uint32_t y = 0; y < fHeight; y++) {
+ 			memset((void *)(fPixels + (uint64_t)y * fRowBytes), 0, (size_t)fWidth * 4);
+ 		}
++	/*
++	 * Is the memory this driver writes the memory the panel scans? Fill it
++	 * with a colour and a corner mark and nothing else: if the panel shows
++	 * magenta with a white block in one corner, the mapping is right and any
++	 * garbled text is the console drawing somewhere else.
++	 */
++	int paint = 0;
++	if (PE_parse_boot_argn("sweetfb_paint", &paint, sizeof(paint)) && paint != 0) {
++		for (uint32_t y = 0; y < fHeight; y++) {
++			uint32_t *row = (uint32_t *)(fPixels + (uint64_t)y * fRowBytes);
++			for (uint32_t x = 0; x < fWidth; x++) {
++				row[x] = 0xffff00ffu;
++			}
++		}
++		for (uint32_t y = 0; y < fHeight / 4; y++) {
++			uint32_t *row = (uint32_t *)(fPixels + (uint64_t)y * fRowBytes);
++			for (uint32_t x = 0; x < fWidth / 2; x++) {
++				row[x] = 0xffffffffu;
++			}
++		}
++	}
+ 		/*
+ 		 * The mapping between panel and logical pixels never changes, and
+ 		 * computing it per pixel (a 64-bit accumulate plus a shift for

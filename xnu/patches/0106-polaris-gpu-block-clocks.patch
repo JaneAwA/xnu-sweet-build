@@ -1,0 +1,33 @@
+--- a/bsd/dev/polaris_gpu.c
++++ b/bsd/dev/polaris_gpu.c
+@@ -367,6 +367,30 @@
+ 	    POLARIS_CX_GMU_WAKE | POLARIS_CX_GMU_SLEEP, "gpu_cc_cx_gmu")) {
+ 		return false;
+ 	}
++	/*
++	 * The branches the vendor driver keeps on around the block itself. The
++	 * one that matters here is gpu_cc_ahb_clk: it clocks the register bus
++	 * *inside* the GPU block, so without it the GMU and PDC apertures read
++	 * back as zero even though CX is powered and the GMU clock runs. The
++	 * rest (cb, hub, the SMMU vote) are what Linux leaves enabled; they are
++	 * reported but never fail the stage, because a missing one is not fatal
++	 * for a register probe.
++	 */
++	static const struct {
++		uint32_t    off;
++		const char *name;
++	} block_clocks[] = {
++		{ 0x91078, "gpu_cc_ahb" },
++		{ 0x91170, "gpu_cc_cb" },
++		{ 0x91178, "gpu_cc_hub_aon" },
++		{ 0x91204, "gpu_cc_hub_cx_int" },
++		{ 0x95000, "gpu_cc_smmu_vote" },
++	};
++	for (unsigned i = 0; i < sizeof(block_clocks) / sizeof(block_clocks[0]); ++i) {
++		(void)polaris_branch_on(polaris_gpu_regs, block_clocks[i].off, 0, 0,
++		    block_clocks[i].name);
++	}
++	delay(500);
+ 
+ 	printf("POLARIS GPU: clocks: gdscr cx=%#x gx=%#x chip-id=%#x\n",
+ 	    polaris_gpu_rd(POLARIS_GPU_CX_GDSCR), polaris_gpu_rd(POLARIS_GPU_GX_GDSCR),

@@ -1,0 +1,43 @@
+--- a/bsd/dev/polaris_gpu.c
++++ b/bsd/dev/polaris_gpu.c
+@@ -66,7 +66,7 @@
+ /* The GMU's wrapper: the first registers that prove the CX half is alive. */
+ #define POLARIS_GMU_PA          0x0506a000UL
+ #define POLARIS_GMU_PDC_PA      0x0b200000UL
+-#define POLARIS_GMU_SIZE        0x00001000UL
++#define POLARIS_GMU_SIZE        0x00034000UL   /* the node says 0x30000; the CM3 registers sit at 0x14000 */
+ 
+ #define POLARIS_CBCR_ENABLE     (1u << 0)
+ #define POLARIS_CBCR_HALTED     (1u << 31)
+@@ -384,15 +384,25 @@
+ 		if (polaris_pdc_regs == 0) {
+ 			polaris_pdc_regs = ml_io_map(POLARIS_GMU_PDC_PA, POLARIS_GMU_SIZE);
+ 		}
++		/*
++		 * Word offsets from the a6xx register spec, the same ones the reference
++		 * driver uses: the CM3 reset and boot config sit at word 0x5000/0x5001,
++		 * and the always-on counter at word 0x5088 counts the 19.2 MHz crystal
++		 * whether or not any firmware has run. Two reads 20 ms apart are the
++		 * whole test: a counter that moved proves the block is alive.
++		 */
++		uint32_t c0 = polaris_reg_rd(polaris_gmu_regs, 0x14220);
++		uint32_t c1;
++		delay(20 * 1000);
++		c1 = polaris_reg_rd(polaris_gmu_regs, 0x14220);
++		printf("POLARIS GPU: gmu reset=%#x bootcfg=%#x cfg=%#x\n",
++		    polaris_reg_rd(polaris_gmu_regs, 0x14000), polaris_reg_rd(polaris_gmu_regs, 0x14004),
++		    polaris_reg_rd(polaris_gmu_regs, 0x140b4));
++		printf("POLARIS GPU: gmu counter %#x -> %#x (%s)\n", c0, c1,
++		    (c0 != c1) ? "counting" : "stuck");
+ 		printf("POLARIS GPU: gmu 0x0 %#x %#x %#x %#x\n",
+ 		    polaris_reg_rd(polaris_gmu_regs, 0x00), polaris_reg_rd(polaris_gmu_regs, 0x04),
+ 		    polaris_reg_rd(polaris_gmu_regs, 0x08), polaris_reg_rd(polaris_gmu_regs, 0x0c));
+-		printf("POLARIS GPU: gmu 0x10 %#x %#x %#x %#x\n",
+-		    polaris_reg_rd(polaris_gmu_regs, 0x10), polaris_reg_rd(polaris_gmu_regs, 0x14),
+-		    polaris_reg_rd(polaris_gmu_regs, 0x18), polaris_reg_rd(polaris_gmu_regs, 0x1c));
+-		printf("POLARIS GPU: gmu 0x20 %#x %#x %#x %#x\n",
+-		    polaris_reg_rd(polaris_gmu_regs, 0x20), polaris_reg_rd(polaris_gmu_regs, 0x24),
+-		    polaris_reg_rd(polaris_gmu_regs, 0x28), polaris_reg_rd(polaris_gmu_regs, 0x2c));
+ 		if (polaris_pdc_regs != 0) {
+ 			printf("POLARIS GPU: pdc %#x %#x %#x %#x\n",
+ 			    polaris_reg_rd(polaris_pdc_regs, 0x00), polaris_reg_rd(polaris_pdc_regs, 0x04),

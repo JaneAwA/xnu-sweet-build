@@ -1,0 +1,27 @@
+--- a/bsd/dev/polaris_gpu.c
++++ b/bsd/dev/polaris_gpu.c
+@@ -627,8 +627,9 @@
+ 		uint32_t c0 = polaris_reg_rd(polaris_gmu_regs, 0x14220);
+ 		delay(20 * 1000);
+ 		uint32_t c1 = polaris_reg_rd(polaris_gmu_regs, 0x14220);
+-		printf(" gmu reset=%#x bootcfg=%#x cfg=%#x\n",
++		printf(" gmu reset=%#x bootcfg=%#x init=%#x cfg=%#x\n",
+ 		    polaris_reg_rd(polaris_gmu_regs, 0x14000), polaris_reg_rd(polaris_gmu_regs, 0x14004),
++		    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_FW_INIT),
+ 		    polaris_reg_rd(polaris_gmu_regs, 0x140b4));
+ 		printf(" gmu counter %#x -> %#x (%s)\n", c0, c1,
+ 		    (c0 != c1) ? "counting" : "stuck");
+@@ -678,10 +679,9 @@
+ 	 * that already cost one wrong conclusion.
+ 	 */
+ 	if (PE_parse_boot_argn("polarisgpu_hold", &hold, sizeof(hold)) && hold != 0) {
+-		for (int i = 0; hold < 0 || i < hold; ++i) {
+-			polaris_gpu_summary(i);
+-			delay(2000 * 1000);
+-		}
++		/* Once, then wait: reprinting scrolls the log this page is meant to keep. */
++		polaris_gpu_summary(0);
++		delay(hold * 1000 * 1000);
+ 	}
+ 	polaris_gpu_unwind(&polaris_gpu, true);
+ 	printf("POLARIS GPU: acceleration unavailable; CPU display unchanged\n");

@@ -1,0 +1,66 @@
+--- a/bsd/dev/polaris_gpu.c
++++ b/bsd/dev/polaris_gpu.c
+@@ -404,6 +404,30 @@
+ 	    POLARIS_CX_GMU_WAKE | POLARIS_CX_GMU_SLEEP, "gpu_cc_cx_gmu")) {
+ 		return false;
+ 	}
++	/*
++	 * The branches the vendor driver keeps on around the block itself. The
++	 * one that matters here is gpu_cc_ahb_clk: it clocks the register bus
++	 * *inside* the GPU block, so without it the GMU and PDC apertures read
++	 * back as zero even though CX is powered and the GMU clock runs. The
++	 * rest (cb, hub, the SMMU vote) are what Linux leaves enabled; they are
++	 * reported but never fail the stage, because a missing one is not fatal
++	 * for a register probe.
++	 */
++	static const struct {
++		uint32_t    off;
++		const char *name;
++	} block_clocks[] = {
++		{ 0x91078, "gpu_cc_ahb" },
++		{ 0x91170, "gpu_cc_cb" },
++		{ 0x91178, "gpu_cc_hub_aon" },
++		{ 0x91204, "gpu_cc_hub_cx_int" },
++		{ 0x95000, "gpu_cc_smmu_vote" },
++	};
++	for (unsigned i = 0; i < sizeof(block_clocks) / sizeof(block_clocks[0]); ++i) {
++		(void)polaris_branch_on(polaris_gpu_regs, block_clocks[i].off, 0, 0,
++		    block_clocks[i].name);
++	}
++	delay(500);
+ 
+ 	printf("POLARIS GPU: clocks: gdscr cx=%#x gx=%#x chip-id=%#x\n",
+ 	    polaris_gpu_rd(POLARIS_GPU_CX_GDSCR), polaris_gpu_rd(POLARIS_GPU_GX_GDSCR),
+@@ -626,17 +650,27 @@
+ 	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_CFG),
+ 	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_BOOTCFG));
+ 	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_CM3_SYSRESET, 0);
+-	for (unsigned i = 0; i < 5000; ++i) {
++	/*
++	 * Three seconds, not half a second: delay() counts microseconds, so the
++	 * old 5000 x 100 was 0.5 s and the firmware -- which takes a while before
++	 * it writes its result -- was declared dead while still starting. Both
++	 * the a630 magic and the newer status encoding count as success.
++	 */
++	for (unsigned i = 0; i < 300; ++i) {
+ 		uint32_t init = polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_FW_INIT);
+-		if ((init & 0x1ff) == 0x100) {
+-			printf("POLARIS GPU: gmu boot: firmware started, FW_INIT=%#x\n", init);
++		if (init == 0xbabefaceu || (init & 0x1ff) == 0x100) {
++			printf("POLARIS GPU: gmu boot: firmware running after %u ms, FW_INIT=%#x\n",
++			    i * 10, init);
++			printf("POLARIS GPU: gmu boot: hfi status=%#x irq=%#x\n",
++			    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_HFI_CTRL_STATUS),
++			    polaris_reg_rd(polaris_gmu_regs, 0x00024648u));
+ 			return true;
+ 		}
+-		if ((init & 0x1ff) == 0xe00) {
++		if ((init & 0x1ff) == 0xe00 || init == 0xdeadbeefu) {
+ 			printf("POLARIS GPU: gmu boot: firmware failed, FW_INIT=%#x\n", init);
+ 			return false;
+ 		}
+-		delay(100);
++		delay(10 * 1000);
+ 	}
+ 	printf("POLARIS GPU: gmu boot: no start, FW_INIT=%#x hfi=%#x intr=%#x\n",
+ 	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_FW_INIT),

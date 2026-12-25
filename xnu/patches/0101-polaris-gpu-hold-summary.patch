@@ -1,0 +1,101 @@
+--- a/bsd/dev/polaris_gpu.c
++++ b/bsd/dev/polaris_gpu.c
+@@ -116,14 +116,14 @@
+ 		value = (value & ~extra_mask) | extra_value;
+ 	}
+ 	polaris_reg_wr(base, off, value);
+-	for (unsigned i = 0; i < 100; ++i) {
++	for (unsigned i = 0; i < 200; ++i) {
+ 		after = polaris_reg_rd(base, off);
+ 		if (!(after & POLARIS_CBCR_HALTED)) {
+ 			printf("POLARIS GPU: clocks: %s on, cBCR %#x -> %#x\n",
+ 			    what, before, after);
+ 			return true;
+ 		}
+-		delay(1);
++		delay(50);
+ 	}
+ 	printf("POLARIS GPU: clocks: %s did not start, cBCR %#x -> %#x\n",
+ 	    what, before, polaris_reg_rd(base, off));
+@@ -229,12 +229,12 @@
+ 		printf("POLARIS GPU: rails: writing cx-gdscr %#x\n",
+ 		    cx & ~POLARIS_GPU_GDSC_COLLAPSE);
+ 		polaris_gpu_wr(POLARIS_GPU_CX_GDSCR, cx & ~POLARIS_GPU_GDSC_COLLAPSE);
+-		for (unsigned i = 0; i < 100; ++i) {
++		for (unsigned i = 0; i < 200; ++i) {
+ 			cx = polaris_gpu_rd(POLARIS_GPU_CX_GDSCR);
+ 			if (cx & POLARIS_GPU_GDSC_PWR_ON) {
+ 				break;
+ 			}
+-			delay(1);
++			delay(50);
+ 		}
+ 		printf("POLARIS GPU: rails: CX power-on -> %#x (%s)\n", cx,
+ 		    (cx & POLARIS_GPU_GDSC_PWR_ON) ? "up" : "still collapsed");
+@@ -453,6 +453,49 @@
+ 	ctx->state = POLARIS_GPU_OFF;
+ }
+ 
++/*
++ * One screenful that says what the probe found. The console is covered by the
++ * GUI as soon as the first frame is presented, so a probe that only prints
++ * while it runs leaves nothing to photograph; polarisgpu_hold=<seconds>
++ * repeats this block at the end of the stage instead.
++ */
++static void
++polaris_gpu_summary(int note)
++{
++	static const uint32_t gcc_off[5] = {
++		POLARIS_GCC_GPU_CFG_AHB, POLARIS_GCC_GPU_MEMNOC, POLARIS_GCC_GPU_SNOC_DVM,
++		POLARIS_GCC_DDRSS_GPU_AXI, POLARIS_GCC_GPLL0_GPU_VOTE,
++	};
++
++	printf("POLARIS GPU SUMMARY (%d)\n", note);
++	if (polaris_gpu_regs != 0) {
++		printf(" gdsc cx=%#x gx=%#x chip-id=%#x\n",
++		    polaris_reg_rd(polaris_gpu_regs, POLARIS_GPU_CX_GDSCR),
++		    polaris_reg_rd(polaris_gpu_regs, POLARIS_GPU_GX_GDSCR),
++		    polaris_reg_rd(polaris_gpu_regs, POLARIS_GPU_CHIPID));
++		printf(" gpucc cxo=%#x cx-gmu=%#x root=%#x\n",
++		    polaris_reg_rd(polaris_gpu_regs, POLARIS_GPUCC_CXO_CBCR),
++		    polaris_reg_rd(polaris_gpu_regs, POLARIS_GPUCC_CX_GMU_CBCR),
++		    polaris_reg_rd(polaris_gpu_regs, POLARIS_GPUCC_GMU_RCG_CMD));
++	}
++	if (polaris_gcc_regs != 0) {
++		printf(" gcc cfg=%#x memnoc=%#x snoc=%#x axi=%#x pll0=%#x\n",
++		    polaris_reg_rd(polaris_gcc_regs, gcc_off[0]),
++		    polaris_reg_rd(polaris_gcc_regs, gcc_off[1]),
++		    polaris_reg_rd(polaris_gcc_regs, gcc_off[2]),
++		    polaris_reg_rd(polaris_gcc_regs, gcc_off[3]),
++		    polaris_reg_rd(polaris_gcc_regs, gcc_off[4]));
++	}
++	if (polaris_gmu_regs != 0) {
++		printf(" gmu %#x %#x %#x %#x\n",
++		    polaris_reg_rd(polaris_gmu_regs, 0x00), polaris_reg_rd(polaris_gmu_regs, 0x04),
++		    polaris_reg_rd(polaris_gmu_regs, 0x08), polaris_reg_rd(polaris_gmu_regs, 0x0c));
++		printf(" gmu %#x %#x %#x %#x\n",
++		    polaris_reg_rd(polaris_gmu_regs, 0x10), polaris_reg_rd(polaris_gmu_regs, 0x14),
++		    polaris_reg_rd(polaris_gmu_regs, 0x18), polaris_reg_rd(polaris_gmu_regs, 0x1c));
++	}
++}
++
+ void
+ polaris_gpu_init(void)
+ {
+@@ -491,5 +534,16 @@
+ fail:
+ 	polaris_gpu_unwind(&polaris_gpu, true);
+ 	printf("POLARIS GPU: acceleration unavailable; CPU display unchanged\n");
++	/*
++	 * Diagnostic hold: keep the summary on the panel for <seconds> so it can
++	 * be photographed before the GUI covers it (polarisgpu_hold=-1 forever).
++	 */
++	int hold = 0;
++	if (PE_parse_boot_argn("polarisgpu_hold", &hold, sizeof(hold)) && hold != 0) {
++		for (int i = 0; hold < 0 || i < hold; ++i) {
++			polaris_gpu_summary(i);
++			delay(2000 * 1000);
++		}
++	}
+ }
+ #endif

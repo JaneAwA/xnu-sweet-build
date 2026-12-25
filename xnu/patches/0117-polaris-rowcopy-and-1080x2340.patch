@@ -1,0 +1,58 @@
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -87,8 +87,8 @@
+  * and the width still matches the iPhone X family that UIKit keys its status
+  * bar provider on.
+  */
+-#define SWEET_FB_POLARIS_W              1125
+-#define SWEET_FB_POLARIS_H              2250
++#define SWEET_FB_POLARIS_W              1080
++#define SWEET_FB_POLARIS_H              2340
+ #define SWEET_FB_FORMAT_BGRA            0x42475241
+ 
+ class IOMobileFramebuffer : public IOService {
+@@ -536,7 +536,30 @@
+ 				py1 = (int32_t)fHeight;
+ 			}
+ 			int32_t xend = dx + w;
+-			if (fColMap != NULL && fRowMap != NULL) {
++			/*
++			 * When the logical width equals the panel width there is
++			 * nothing to scale horizontally: every output row is one
++			 * contiguous run of source pixels, so the whole present is a
++			 * row memcpy instead of 2.3 M indexed loads. That is the
++			 * difference between 30 Hz and 60 Hz on this CPU, and it is
++			 * why the default geometry is 1080 wide.
++			 */
++			if (fContentW == fLogicalW && fOffX == 0) {
++				for (int32_t y = py0; y < py1; y++) {
++					int32_t ly = fRowMap[y];
++					if (ly < 0) {
++						continue;
++					}
++					int32_t syy = sy + ly - dy;
++					if (syy < sy || syy >= sy + h) {
++						continue;
++					}
++					const uint32_t *srow = (const uint32_t *)(src + s->offset +
++					    (uint64_t)syy * s->bytesPerRow) + sx;
++					uint32_t *drow = (uint32_t *)(fPixels + (uint64_t)y * fRowBytes);
++					memcpy(drow + px0, srow + (px0 - dx), (size_t)(px1 - px0) * 4);
++				}
++			} else if (fColMap != NULL && fRowMap != NULL) {
+ 				/*
+ 				 * Precomputed mapping: one indexed load per pixel.
+ 				 * The column walk is monotonic, so the loads stream.
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -453,8 +453,8 @@
+ 		PE_parse_boot_argn("sweetfb_logical_w", &lw, sizeof(lw));
+ 		PE_parse_boot_argn("sweetfb_logical_h", &lh, sizeof(lh));
+ 		PE_parse_boot_argn("sweetfb_fit", &fit, sizeof(fit));
+-		fLogicalW = (lw > 0) ? lw : 1125;
+-		fLogicalH = (lh > 0) ? lh : 2250;
++		fLogicalW = (lw > 0) ? lw : 1080;
++		fLogicalH = (lh > 0) ? lh : 2340;
+ 		fPanelH = 2160;
+ 		if (fit == 1) {
+ 			fContentH = fPanelH;

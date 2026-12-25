@@ -1,0 +1,140 @@
+--- a/bsd/dev/polaris_gpu.c
++++ b/bsd/dev/polaris_gpu.c
+@@ -95,12 +95,24 @@
+ #define POLARIS_GMU_RSCC_REQ     0x00024c1cu   /* word 0x9307: 2 = take the channel back */
+ #define POLARIS_GMU_RSCC_ACK     0x00024c20u   /* word 0x9308 */
+ 
+-/* The apps RSC: the block the GMU talks to RPMh through. TCS drv0 sits at +0x20000. */
+-#define POLARIS_RSC_PA           0x18200000UL
+-#define POLARIS_RSC_SIZE         0x00040000UL
+-#define POLARIS_RSC_STATUS0_DRV0 0x00000010u
+-#define POLARIS_RSC_SEQ_BUSY_DRV0 0x00000404u
+-#define POLARIS_RSC_ASLEEP       (1u << 16)   /* the node says 0x30000; the CM3 registers sit at 0x14000 */
++/*
++ * The apps RSC. Not 0x18200000 -- that address is nothing at all on this part
++ * and reading it wedged the bus; the device tree (and mainline sdm845.dtsi)
++ * put it at 0x179c0000, three 64K drivers, and the kernel's own commands go
++ * through driver 2. TCS registers start 0xd00 into a driver and are 0x2a0
++ * apart; every command inside a TCS is 20 bytes.
++ */
++#define POLARIS_RSC_DRV0         0x179c0000UL
++#define POLARIS_RSC_DRV1         0x179d0000UL
++#define POLARIS_RSC_DRV2         0x179e0000UL
++#define POLARIS_RSC_DRV_SIZE     0x00010000UL
++#define POLARIS_RSC_TCS_OFFSET   0x00000d00u
++#define POLARIS_RSC_TCS_STRIDE   0x000002a0u
++#define POLARIS_RSC_DRV_TCS_CFG  0x00000004u   /* how many TCS of each kind */
++#define POLARIS_RSC_DRV_CHLD_CFG 0x0000000cu   /* max TCS in this driver */
++#define POLARIS_RSC_TCS_CONTROL  0x00000014u
++#define POLARIS_RSC_TCS_STATUS   0x00000018u
++#define POLARIS_RSC_TCS_CMD_EN   0x0000001cu   /* the node says 0x30000; the CM3 registers sit at 0x14000 */
+ 
+ #define POLARIS_CBCR_ENABLE     (1u << 0)
+ #define POLARIS_CBCR_HALTED     (1u << 31)
+@@ -118,7 +130,7 @@
+ static vm_offset_t polaris_gcc_regs;
+ static vm_offset_t polaris_gmu_regs;
+ static vm_offset_t polaris_pdc_regs;
+-static vm_offset_t polaris_rsc_regs;
++static vm_offset_t polaris_rsc_regs[3];
+ 
+ static bool polaris_gmu_boot(void);
+ 
+@@ -661,8 +673,9 @@
+ 		if (init == 0xbabefaceu || (init & 0x1ff) == 0x100) {
+ 			printf("POLARIS GPU: gmu boot: firmware running after %u ms, FW_INIT=%#x\n",
+ 			    i * 10, init);
+-			printf("POLARIS GPU: gmu boot: hfi status=%#x irq=%#x\n",
++			printf("POLARIS GPU: gmu boot: hfi status=%#x version=%#x irq=%#x\n",
+ 			    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_HFI_CTRL_STATUS),
++			    polaris_reg_rd(polaris_gmu_regs, 0x00024604u),
+ 			    polaris_reg_rd(polaris_gmu_regs, 0x00024648u));
+ 			return true;
+ 		}
+@@ -680,51 +693,46 @@
+ }
+ 
+ /*
+- * The GMU's channel to RPMh lives in the apps RSC. The reference driver takes
+- * it back from the always-on sequencer before it starts the firmware, because
+- * until it does, nothing the GMU asks of RPMh gets there. Reading this block
+- * hung earlier in the bring-up, so every address is printed before it is
+- * touched: if the boot stops here, the last line says where.
++ * Read the apps RSC: is it there, what does it say about its TCS, and are the
++ * command slots idle? Read-only on purpose -- a vote written by accident moves
++ * a rail the running system depends on. Every address is printed before it is
++ * touched, so a boot that stops here still says where.
+  */
+ static void
+ polaris_rsc_probe(void)
+ {
+-	if (polaris_gmu_regs == 0) {
+-		printf("POLARIS GPU: rsc: gmu not mapped\n");
+-		return;
++	static const struct {
++		unsigned long pa;
++		const char   *name;
++	} drvs[] = {
++		{ POLARIS_RSC_DRV0, "drv0" },
++		{ POLARIS_RSC_DRV1, "drv1" },
++		{ POLARIS_RSC_DRV2, "drv2" },
++	};
++
++	for (unsigned d = 0; d < 3; ++d) {
++		if (polaris_rsc_regs[d] == 0) {
++			polaris_rsc_regs[d] = ml_io_map(drvs[d].pa, POLARIS_RSC_DRV_SIZE);
++		}
++		if (polaris_rsc_regs[d] == 0) {
++			printf("POLARIS GPU: rsc: %s mapping failed\n", drvs[d].name);
++			continue;
++		}
++		vm_offset_t base = polaris_rsc_regs[d];
++		printf("POLARIS GPU: rsc: %s reading cfg %#x\n", drvs[d].name,
++		    polaris_reg_rd(base, POLARIS_RSC_DRV_TCS_CFG));
++		printf("POLARIS GPU: rsc: %s children %#x status %#x irq %#x\n", drvs[d].name,
++		    polaris_reg_rd(base, POLARIS_RSC_DRV_CHLD_CFG),
++		    polaris_reg_rd(base, 0x18), polaris_reg_rd(base, 0x04));
++		for (unsigned t = 0; t < 3; ++t) {
++			vm_offset_t tcs = base + POLARIS_RSC_TCS_OFFSET + t * POLARIS_RSC_TCS_STRIDE;
++			printf("POLARIS GPU: rsc: %s tcs%u control %#x status %#x enable %#x\n",
++			    drvs[d].name, t,
++			    polaris_reg_rd(tcs, POLARIS_RSC_TCS_CONTROL),
++			    polaris_reg_rd(tcs, POLARIS_RSC_TCS_STATUS),
++			    polaris_reg_rd(tcs, POLARIS_RSC_TCS_CMD_EN));
++		}
+ 	}
+-	if (polaris_rsc_regs == 0) {
+-		polaris_rsc_regs = ml_io_map(POLARIS_RSC_PA, POLARIS_RSC_SIZE);
+-		if (polaris_rsc_regs == 0) {
+-			printf("POLARIS GPU: rsc: mapping failed\n");
+-			return;
+-		}
+-	}
+-	printf("POLARIS GPU: rsc: reading gmu rscc ack %#x\n",
+-	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_RSCC_ACK));
+-	printf("POLARIS GPU: rsc: reading status0 drv0 %#x\n",
+-	    polaris_reg_rd(polaris_rsc_regs, POLARIS_RSC_STATUS0_DRV0));
+-	printf("POLARIS GPU: rsc: reading seq_busy drv0 %#x\n",
+-	    polaris_reg_rd(polaris_rsc_regs, POLARIS_RSC_SEQ_BUSY_DRV0));
+-	printf("POLARIS GPU: rsc: reading tcs0 %#x\n",
+-	    polaris_reg_rd(polaris_rsc_regs, 0x20000u));
+-	printf("POLARIS GPU: rsc: asking for the channel (2)\n");
+-	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_RSCC_REQ, 2);
+-	for (unsigned i = 0; i < 100; ++i) {
+-		uint32_t ack = polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_RSCC_ACK);
+-		if (ack == 2) {
+-			printf("POLARIS GPU: rsc: channel taken, ack=%#x\n", ack);
+-			printf("POLARIS GPU: rsc: status0 now %#x, seq_busy %#x\n",
+-			    polaris_reg_rd(polaris_rsc_regs, POLARIS_RSC_STATUS0_DRV0),
+-			    polaris_reg_rd(polaris_rsc_regs, POLARIS_RSC_SEQ_BUSY_DRV0));
+-			polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_RSCC_REQ, 0);
+-			return;
+-		}
+-		delay(1000);
+-	}
+-	printf("POLARIS GPU: rsc: no ack, ack=%#x\n",
+-	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_RSCC_ACK));
+-	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_RSCC_REQ, 0);
+ }
+ 
+ /*

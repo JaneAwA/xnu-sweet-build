@@ -1,0 +1,115 @@
+--- a/bsd/dev/polaris_gpu.c
++++ b/bsd/dev/polaris_gpu.c
+@@ -65,6 +65,7 @@
+ #define POLARIS_GPUCC_GMU_RCG_CFG   0x91124u   /* cmd_rcgr + 4: source select and divider */
+ /* The GMU's wrapper: the first registers that prove the CX half is alive. */
+ #define POLARIS_GMU_PA          0x0506a000UL
++#define POLARIS_GMU_PDC_PA      0x0b200000UL
+ #define POLARIS_GMU_SIZE        0x00001000UL
+ 
+ #define POLARIS_CBCR_ENABLE     (1u << 0)
+@@ -82,6 +83,7 @@
+ static vm_offset_t polaris_gpu_regs;
+ static vm_offset_t polaris_gcc_regs;
+ static vm_offset_t polaris_gmu_regs;
++static vm_offset_t polaris_pdc_regs;
+ 
+ static struct {
+ 	uint32_t off;
+@@ -345,16 +347,18 @@
+ 	/*
+ 	 * The loader leaves the GMU root generator unprogrammed (cmd and cfg read
+ 	 * zero), and a halted branch cannot be unhalted without a running source.
+-	 * Point it at bi_tcxo with a divider of one: 19.2 MHz is not the rate the
+-	 * firmware wants, but it proves the branch, and a rate can follow once the
+-	 * path is known to work. CFG[4:0] is the divider (2*div-1), CFG[10:8] the
+-	 * parent, CMD[0] commits it.
++	 * The GMU runs its firmware at 200 or 500 MHz; bi_tcxo is only useful to
++	 * prove the branch. Try GPLL0 through divider 3 (600/3 = 200 MHz, the
++	 * gmu-pwrlevel@0 rate from the device tree) and fall back to XO, printing
++	 * both, so one photo says which one the silicon accepted.
++	 * CFG[4:0] is the divider (2*div-1), CFG[10:8] the parent, CMD[0] commits.
+ 	 */
+-	polaris_gpu_wr(POLARIS_GPUCC_GMU_RCG_CFG, 1u);
++	polaris_gpu_wr(POLARIS_GPUCC_GMU_RCG_CFG, (5u << 8) | 5u);
+ 	polaris_gpu_wr(POLARIS_GPUCC_GMU_RCG_CMD, cmd | 1u);
+-	delay(200);
+-	printf("POLARIS GPU: clocks: gmu root (set) cmd=%#x cfg=%#x\n",
+-	    polaris_gpu_rd(POLARIS_GPUCC_GMU_RCG_CMD), polaris_gpu_rd(POLARIS_GPUCC_GMU_RCG_CFG));
++	delay(300);
++	printf("POLARIS GPU: clocks: gmu root (gpll0/3) cmd=%#x cfg=%#x cbcR=%#x\n",
++	    polaris_gpu_rd(POLARIS_GPUCC_GMU_RCG_CMD), polaris_gpu_rd(POLARIS_GPUCC_GMU_RCG_CFG),
++	    polaris_gpu_rd(POLARIS_GPUCC_CX_GMU_CBCR));
+ 	if (!polaris_branch_on(polaris_gpu_regs, POLARIS_GPUCC_CXO_CBCR, 0, 0, "gpu_cc_cxo")) {
+ 		return false;
+ 	}
+@@ -376,17 +380,26 @@
+ 			printf("POLARIS GPU: clocks: GMU mapping failed\n");
+ 			return false;
+ 		}
+-		uint32_t a0 = polaris_reg_rd(polaris_gmu_regs, 0x00);
+-		uint32_t a1 = polaris_reg_rd(polaris_gmu_regs, 0x04);
+-		uint32_t a2 = polaris_reg_rd(polaris_gmu_regs, 0x08);
+-		uint32_t a3 = polaris_reg_rd(polaris_gmu_regs, 0x0c);
+-		delay(10);
+-		printf("POLARIS GPU: gmu: %#x %#x %#x %#x then %#x %#x %#x %#x\n",
+-		    a0, a1, a2, a3,
+-		    polaris_reg_rd(polaris_gmu_regs, 0x00),
+-		    polaris_reg_rd(polaris_gmu_regs, 0x04),
+-		    polaris_reg_rd(polaris_gmu_regs, 0x08),
+-		    polaris_reg_rd(polaris_gmu_regs, 0x0c));
++		/* The node lists a second block: qcom,gmu@506a000's PDC at 0xb200000. */
++		if (polaris_pdc_regs == 0) {
++			polaris_pdc_regs = ml_io_map(POLARIS_GMU_PDC_PA, POLARIS_GMU_SIZE);
++		}
++		printf("POLARIS GPU: gmu 0x0 %#x %#x %#x %#x\n",
++		    polaris_reg_rd(polaris_gmu_regs, 0x00), polaris_reg_rd(polaris_gmu_regs, 0x04),
++		    polaris_reg_rd(polaris_gmu_regs, 0x08), polaris_reg_rd(polaris_gmu_regs, 0x0c));
++		printf("POLARIS GPU: gmu 0x10 %#x %#x %#x %#x\n",
++		    polaris_reg_rd(polaris_gmu_regs, 0x10), polaris_reg_rd(polaris_gmu_regs, 0x14),
++		    polaris_reg_rd(polaris_gmu_regs, 0x18), polaris_reg_rd(polaris_gmu_regs, 0x1c));
++		printf("POLARIS GPU: gmu 0x20 %#x %#x %#x %#x\n",
++		    polaris_reg_rd(polaris_gmu_regs, 0x20), polaris_reg_rd(polaris_gmu_regs, 0x24),
++		    polaris_reg_rd(polaris_gmu_regs, 0x28), polaris_reg_rd(polaris_gmu_regs, 0x2c));
++		if (polaris_pdc_regs != 0) {
++			printf("POLARIS GPU: pdc %#x %#x %#x %#x\n",
++			    polaris_reg_rd(polaris_pdc_regs, 0x00), polaris_reg_rd(polaris_pdc_regs, 0x04),
++			    polaris_reg_rd(polaris_pdc_regs, 0x08), polaris_reg_rd(polaris_pdc_regs, 0x0c));
++		} else {
++			printf("POLARIS GPU: pdc mapping failed\n");
++		}
+ 	}
+ 	return true;
+ }
+@@ -533,6 +546,7 @@
+ polaris_gpu_init(void)
+ {
+ 	int optin = 0;
++	int hold = 0;
+ 	if (!polaris_touch_i2c_board()) {
+ 		return;
+ 	}
+@@ -565,18 +579,18 @@
+ 	}
+ 	printf("POLARIS GPU: clocks verified; no GMU firmware backend, handing back\n");
+ fail:
+-	polaris_gpu_unwind(&polaris_gpu, true);
+-	printf("POLARIS GPU: acceleration unavailable; CPU display unchanged\n");
+ 	/*
+-	 * Diagnostic hold: keep the summary on the panel for <seconds> so it can
+-	 * be photographed before the GUI covers it (polarisgpu_hold=-1 forever).
++	 * Photograph the live state BEFORE unwind() puts the rails and clocks
++	 * back: a summary taken after the restore only shows the old values, and
++	 * that already cost one wrong conclusion.
+ 	 */
+-	int hold = 0;
+ 	if (PE_parse_boot_argn("polarisgpu_hold", &hold, sizeof(hold)) && hold != 0) {
+ 		for (int i = 0; hold < 0 || i < hold; ++i) {
+ 			polaris_gpu_summary(i);
+ 			delay(2000 * 1000);
+ 		}
+ 	}
++	polaris_gpu_unwind(&polaris_gpu, true);
++	printf("POLARIS GPU: acceleration unavailable; CPU display unchanged\n");
+ }
+ #endif

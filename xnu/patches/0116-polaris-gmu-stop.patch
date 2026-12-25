@@ -1,0 +1,53 @@
+--- a/bsd/dev/polaris_gpu.c
++++ b/bsd/dev/polaris_gpu.c
+@@ -153,6 +153,7 @@
+ static vm_offset_t polaris_pdc_regs;
+ static vm_offset_t polaris_rsc_regs[3];
+ static vm_offset_t polaris_smmu_regs;
++static bool polaris_gmu_running;
+ 
+ static bool polaris_gmu_boot(void);
+ 
+@@ -693,6 +694,7 @@
+ 	for (unsigned i = 0; i < 300; ++i) {
+ 		uint32_t init = polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_FW_INIT);
+ 		if (init == 0xbabefaceu || (init & 0x1ff) == 0x100) {
++			polaris_gmu_running = true;
+ 			printf("POLARIS GPU: gmu boot: firmware running after %u ms, FW_INIT=%#x\n",
+ 			    i * 10, init);
+ 			printf("POLARIS GPU: gmu boot: hfi status=%#x version=%#x irq=%#x\n",
+@@ -882,6 +884,26 @@
+ }
+ 
+ /*
++ * Put the processor back where we found it. Turning CX and its clocks off
++ * while the GMU's firmware is still executing leaves the block mid-transaction
++ * and the rest of the boot never reaches the window server -- the panel simply
++ * fades out. Holding the core in reset first is the difference between a probe
++ * that ends cleanly and one that costs the boot.
++ */
++static void
++polaris_gmu_stop(void)
++{
++	if (!polaris_gmu_running || polaris_gmu_regs == 0) {
++		return;
++	}
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_CM3_SYSRESET, 1);
++	delay(5 * 1000);
++	printf("POLARIS GPU: gmu stop: held in reset, sysreset=%#x \n",
++	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_SYSRESET));
++	polaris_gmu_running = false;
++}
++
++/*
+  * One screenful that says what the probe found. The console is covered by the
+  * GUI as soon as the first frame is presented, so a probe that only prints
+  * while it runs leaves nothing to photograph; polarisgpu_hold=<seconds>
+@@ -987,6 +1009,7 @@
+ 		}
+ 		delay(hold * 1000 * 1000);
+ 	}
++	polaris_gmu_stop();
+ 	polaris_gpu_unwind(&polaris_gpu, true);
+ 	printf("POLARIS GPU: acceleration unavailable; CPU display unchanged\n");
+ }

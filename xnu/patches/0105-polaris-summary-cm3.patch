@@ -1,0 +1,23 @@
+--- a/bsd/dev/polaris_gpu.c
++++ b/bsd/dev/polaris_gpu.c
+@@ -543,12 +543,14 @@
+ 		    polaris_reg_rd(polaris_gcc_regs, gcc_off[4]));
+ 	}
+ 	if (polaris_gmu_regs != 0) {
+-		printf(" gmu %#x %#x %#x %#x\n",
+-		    polaris_reg_rd(polaris_gmu_regs, 0x00), polaris_reg_rd(polaris_gmu_regs, 0x04),
+-		    polaris_reg_rd(polaris_gmu_regs, 0x08), polaris_reg_rd(polaris_gmu_regs, 0x0c));
+-		printf(" gmu %#x %#x %#x %#x\n",
+-		    polaris_reg_rd(polaris_gmu_regs, 0x10), polaris_reg_rd(polaris_gmu_regs, 0x14),
+-		    polaris_reg_rd(polaris_gmu_regs, 0x18), polaris_reg_rd(polaris_gmu_regs, 0x1c));
++		uint32_t c0 = polaris_reg_rd(polaris_gmu_regs, 0x14220);
++		delay(20 * 1000);
++		uint32_t c1 = polaris_reg_rd(polaris_gmu_regs, 0x14220);
++		printf(" gmu reset=%#x bootcfg=%#x cfg=%#x\n",
++		    polaris_reg_rd(polaris_gmu_regs, 0x14000), polaris_reg_rd(polaris_gmu_regs, 0x14004),
++		    polaris_reg_rd(polaris_gmu_regs, 0x140b4));
++		printf(" gmu counter %#x -> %#x (%s)\n", c0, c1,
++		    (c0 != c1) ? "counting" : "stuck");
+ 	}
+ }
+ 

@@ -1,0 +1,95 @@
+--- a/bsd/dev/polaris_gpu.c
++++ b/bsd/dev/polaris_gpu.c
+@@ -112,7 +112,28 @@
+ #define POLARIS_RSC_DRV_CHLD_CFG 0x0000000cu   /* max TCS in this driver */
+ #define POLARIS_RSC_TCS_CONTROL  0x00000014u
+ #define POLARIS_RSC_TCS_STATUS   0x00000018u
+-#define POLARIS_RSC_TCS_CMD_EN   0x0000001cu   /* the node says 0x30000; the CM3 registers sit at 0x14000 */
++#define POLARIS_RSC_TCS_CMD_EN   0x0000001cu
++
++/*
++ * The GPU's own SMMU (arm,smmu-kgsl@5040000). The GMU reaches everything it
++ * shares with us through it, at addresses the firmware file names (0x60000000
++ * and up), so the HFI queues cannot exist until this block answers.
++ * Layout, from arm-smmu: stream mapping in GR0 (SMR at 0x800, S2CR at 0xc00,
++ * four bytes per stream), context bank attributes in GR1 one page later
++ * (CBAR at 0x1000), and each context bank's own registers after that, one
++ * page apiece.
++ */
++#define POLARIS_SMMU_PA          0x05040000UL
++#define POLARIS_SMMU_SIZE        0x00010000UL
++#define POLARIS_SMMU_IDR0        0x0000u
++#define POLARIS_SMMU_IDR1        0x0004u
++#define POLARIS_SMMU_SMR(n)      (0x0800u + (n) * 4u)
++#define POLARIS_SMMU_S2CR(n)     (0x0c00u + (n) * 4u)
++#define POLARIS_SMMU_CBAR(n)     (0x1000u + (n) * 4u)
++#define POLARIS_SMMU_CB(n)       (0x2000u + (n) * 0x1000u)
++#define POLARIS_SMMU_CB_SCTLR    0x0000u
++#define POLARIS_SMMU_CB_TTBR0    0x0020u
++#define POLARIS_SMMU_CB_TTBCR    0x0030u   /* the node says 0x30000; the CM3 registers sit at 0x14000 */
+ 
+ #define POLARIS_CBCR_ENABLE     (1u << 0)
+ #define POLARIS_CBCR_HALTED     (1u << 31)
+@@ -131,6 +152,7 @@
+ static vm_offset_t polaris_gmu_regs;
+ static vm_offset_t polaris_pdc_regs;
+ static vm_offset_t polaris_rsc_regs[3];
++static vm_offset_t polaris_smmu_regs;
+ 
+ static bool polaris_gmu_boot(void);
+ 
+@@ -736,6 +758,43 @@
+ }
+ 
+ /*
++ * Read the GPU SMMU: does it answer, how many streams and context banks does
++ * it report, and what is stream 5 (the GMU's kernel context) currently doing?
++ * Read-only, and every read is announced, because a block that is not clocked
++ * takes the bus down with it on the first access.
++ */
++static void
++polaris_smmu_probe(void)
++{
++	if (polaris_smmu_regs == 0) {
++		polaris_smmu_regs = ml_io_map(POLARIS_SMMU_PA, POLARIS_SMMU_SIZE);
++	}
++	if (polaris_smmu_regs == 0) {
++		printf("POLARIS GPU: smmu: mapping failed\n");
++		return;
++	}
++	vm_offset_t b = polaris_smmu_regs;
++	printf("POLARIS GPU: smmu: idr0=%#x\n", polaris_reg_rd(b, POLARIS_SMMU_IDR0));
++	printf("POLARIS GPU: smmu: idr1=%#x\n", polaris_reg_rd(b, POLARIS_SMMU_IDR1));
++	for (unsigned sid = 3; sid <= 5; ++sid) {
++		printf("POLARIS GPU: smmu: stream %u smr=%#x s2cr=%#x\n", sid,
++		    polaris_reg_rd(b, POLARIS_SMMU_SMR(sid)),
++		    polaris_reg_rd(b, POLARIS_SMMU_S2CR(sid)));
++	}
++	for (unsigned cb = 0; cb < 4; ++cb) {
++		printf("POLARIS GPU: smmu: cb%u cbar=%#x\n", cb,
++		    polaris_reg_rd(b, POLARIS_SMMU_CBAR(cb)));
++	}
++	for (unsigned cb = 0; cb < 4; ++cb) {
++		vm_offset_t c = b + POLARIS_SMMU_CB(cb);
++		printf("POLARIS GPU: smmu: cb%u sctlr=%#x ttbr0=%#x ttbcr=%#x\n", cb,
++		    polaris_reg_rd(c, POLARIS_SMMU_CB_SCTLR),
++		    polaris_reg_rd(c, POLARIS_SMMU_CB_TTBR0),
++		    polaris_reg_rd(c, POLARIS_SMMU_CB_TTBCR));
++	}
++}
++
++/*
+  * One screenful that says what the probe found. The console is covered by the
+  * GUI as soon as the first frame is presented, so a probe that only prints
+  * while it runs leaves nothing to photograph; polarisgpu_hold=<seconds>
+@@ -831,6 +890,10 @@
+ 		if (PE_parse_boot_argn("polarisgpu_rsc", &rsc, sizeof(rsc)) && rsc == 1) {
+ 			polaris_rsc_probe();
+ 		}
++		int smmu = 0;
++		if (PE_parse_boot_argn("polarisgpu_smmu", &smmu, sizeof(smmu)) && smmu == 1) {
++			polaris_smmu_probe();
++		}
+ 		delay(hold * 1000 * 1000);
+ 	}
+ 	polaris_gpu_unwind(&polaris_gpu, true);

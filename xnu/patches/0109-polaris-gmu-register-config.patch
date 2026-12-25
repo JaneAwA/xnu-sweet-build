@@ -1,0 +1,111 @@
+--- a/bsd/dev/polaris_gpu.c
++++ b/bsd/dev/polaris_gpu.c
+@@ -73,7 +73,24 @@
+ #define POLARIS_GMU_ITCM_START  0x00003000u    /* word 0x0c00: sequential write port */
+ #define POLARIS_GMU_CM3_SYSRESET 0x00014000u   /* word 0x5000 */
+ #define POLARIS_GMU_CM3_BOOTCFG  0x00014004u   /* word 0x5001 */
+-#define POLARIS_GMU_CM3_FW_INIT  0x00014070u   /* word 0x501c, 0xbabeface when running */   /* the node says 0x30000; the CM3 registers sit at 0x14000 */
++#define POLARIS_GMU_CM3_FW_INIT  0x00014070u   /* word 0x501c: (v & 0x1ff) == 0x100 means started */
++#define POLARIS_GMU_CM3_CFG      0x000140b4u   /* word 0x502d */
++#define POLARIS_GMU_ICACHE_CFG   0x00013000u   /* word 0x4c00 */
++#define POLARIS_GMU_DCACHE_CFG   0x00013004u   /* word 0x4c01 */
++#define POLARIS_GMU_SYS_BUS_CFG  0x0001303cu   /* word 0x4c0f */
++#define POLARIS_GMU_PWR_COL_CTRL 0x00014300u   /* word 0x50c0 */
++#define POLARIS_GMU_RPMH_CTRL    0x000143a0u   /* word 0x50e8 */
++#define POLARIS_GMU_CX_FAL_INTF  0x000143c0u   /* word 0x50f0 */
++#define POLARIS_GMU_CX_FALN_INTF 0x000143c4u   /* word 0x50f1 */
++#define POLARIS_GMU_PWR_COL_MSG  0x00014400u   /* word 0x5100 */
++#define POLARIS_GMU_PWR_COL_RESP 0x00014404u   /* word 0x5101 */
++#define POLARIS_GMU_HFI_SFR_ADDR 0x00014608u   /* word 0x5182 */
++#define POLARIS_GMU_HFI_QTBL_INFO 0x00014610u  /* word 0x5184 */
++#define POLARIS_GMU_HFI_QTBL_ADDR 0x00014614u  /* word 0x5185 */
++#define POLARIS_GMU_INTR_CLR     0x00014644u   /* word 0x5191 */
++#define POLARIS_GMU_GENERAL_7    0x00014730u   /* word 0x51cc */
++#define POLARIS_GMU_FENCE_RANGE  0x00024c44u   /* word 0x9311 */
++#define POLARIS_GMU_HFI_CTRL_STATUS 0x00024600u /* word 0x5180 */   /* the node says 0x30000; the CM3 registers sit at 0x14000 */
+ 
+ #define POLARIS_CBCR_ENABLE     (1u << 0)
+ #define POLARIS_CBCR_HALTED     (1u << 31)
+@@ -559,6 +576,14 @@
+ 	if (polaris_gmu_regs == 0) {
+ 		return false;
+ 	}
++	/*
++	 * The order is the vendor driver's (a6xx_gmu_register_config,
++	 * a6xx_gmu_power_config, a6xx_gmu_device_start). Two of the writes want
++	 * addresses in the GMU's own view of memory -- the HFI queue table and
++	 * the log -- and this kernel has neither a page nor an SMMU context for
++	 * them yet, so they go in as zero: enough to see whether the processor
++	 * executes at all, not enough for the firmware to finish booting.
++	 */
+ 	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_CM3_SYSRESET, 1);
+ 	delay(2 * 1000);
+ 	printf("POLARIS GPU: gmu boot: held in reset (%#x), writing %d bytes to ITCM\n",
+@@ -568,24 +593,56 @@
+ 		memcpy(&word, polaris_a630_gmu_fw + i, 4);
+ 		polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_ITCM_START, word);
+ 	}
++	uint32_t file0 = 0, file1 = 0;
++	memcpy(&file0, polaris_a630_gmu_fw, 4);
++	memcpy(&file1, polaris_a630_gmu_fw + 4, 4);
++	printf("POLARIS GPU: gmu boot: itcm read-back %#x %#x %#x %#x (file %#x %#x)\n",
++	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_ITCM_START),
++	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_ITCM_START),
++	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_ITCM_START),
++	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_ITCM_START), file0, file1);
++
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_CX_FALN_INTF, 1);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_CX_FAL_INTF, 1);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_GENERAL_7, 1);
+ 	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_CM3_FW_INIT, 0);
+-	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_CM3_BOOTCFG, 0x02);
+-	delay(2 * 1000);
+-	printf("POLARIS GPU: gmu boot: bootcfg=%#x init=%#x, releasing reset\n",
+-	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_BOOTCFG),
+-	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_FW_INIT));
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_CM3_BOOTCFG, 2);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_HFI_QTBL_ADDR, 0);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_HFI_QTBL_INFO, 1);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_FENCE_RANGE,
++	    (1u << 31) | ((0xau << 2) << 18) | 0x8a0u);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_CM3_CFG, 0x4052);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_PWR_COL_RESP, 0);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_HFI_SFR_ADDR, 0x06030500);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_PWR_COL_MSG, 0);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_SYS_BUS_CFG, 1);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_ICACHE_CFG, 1);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_DCACHE_CFG, 1);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_PWR_COL_CTRL, 0x9c40400);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_RPMH_CTRL, 0xf11);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_INTR_CLR, 0xffffffff);
++	delay(1000);
++
++	printf("POLARIS GPU: gmu boot: cfg=%#x bootcfg=%#x, releasing reset\n",
++	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_CFG),
++	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_BOOTCFG));
+ 	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_CM3_SYSRESET, 0);
+-	for (unsigned i = 0; i < 200; ++i) {
++	for (unsigned i = 0; i < 5000; ++i) {
+ 		uint32_t init = polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_FW_INIT);
+-		if (init == 0xbabeface) {
+-			printf("POLARIS GPU: gmu boot: firmware running (0xbabeface)\n");
++		if ((init & 0x1ff) == 0x100) {
++			printf("POLARIS GPU: gmu boot: firmware started, FW_INIT=%#x\n", init);
+ 			return true;
+ 		}
+-		delay(1000);
++		if ((init & 0x1ff) == 0xe00) {
++			printf("POLARIS GPU: gmu boot: firmware failed, FW_INIT=%#x\n", init);
++			return false;
++		}
++		delay(100);
+ 	}
+-	printf("POLARIS GPU: gmu boot: no init result, FW_INIT=%#x sysreset=%#x\n",
++	printf("POLARIS GPU: gmu boot: no start, FW_INIT=%#x hfi=%#x intr=%#x\n",
+ 	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_FW_INIT),
+-	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_SYSRESET));
++	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_HFI_CTRL_STATUS),
++	    polaris_reg_rd(polaris_gmu_regs, 0x00024648u));
+ 	return false;
+ }
+ 

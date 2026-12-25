@@ -1,0 +1,107 @@
+--- a/bsd/dev/polaris_gpu.c
++++ b/bsd/dev/polaris_gpu.c
+@@ -758,6 +758,93 @@
+ }
+ 
+ /*
++ * Secure-world calls. The GPU's SMMU global registers fault when the
++ * application processor touches them directly -- the block is guarded -- and
++ * on this family of parts the way in is the monitor's "IO" service: a single
++ * read or write of a physical address, performed on our behalf. The calling
++ * convention is the vendor's SMC64 one: x0 carries a call value built from
++ * the service and command numbers, x1 the number of arguments, x2..x5 the
++ * first four (a sixth argument, a pointer to the rest, is not needed here),
++ * and x0 comes back with the status.
++ */
++#define POLARIS_SCM_SVC_IO       0x05u
++#define POLARIS_SCM_IO_READ      0x01u
++#define POLARIS_SCM_IO_WRITE     0x02u
++#define POLARIS_SCM_OWNER_SIP    2u
++#define POLARIS_SCM_CALL_VAL(fn) (0x40000000u | (POLARIS_SCM_OWNER_SIP << 24) | (fn))
++
++static uint64_t polaris_scm_last_result;
++
++static uint64_t
++polaris_scm_call(uint32_t fn, uint64_t arginfo, uint64_t a2, uint64_t a3,
++    uint64_t a4, uint64_t a5)
++{
++	register uint64_t x0 asm("x0") = (uint64_t)POLARIS_SCM_CALL_VAL(fn);
++	register uint64_t x1 asm("x1") = arginfo;
++	register uint64_t x2 asm("x2") = a2;
++	register uint64_t x3 asm("x3") = a3;
++	register uint64_t x4 asm("x4") = a4;
++	register uint64_t x5 asm("x5") = a5;
++	register uint64_t x6 asm("x6") = 0;
++	register uint64_t x7 asm("x7") = 0;
++
++	__asm__ volatile("smc #0"
++	    : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5),
++	      "+r"(x6), "+r"(x7)
++	    :
++	    : "memory");
++	polaris_scm_last_result = x1;
++	return x0;
++}
++
++/* One word of device memory, read or written by the monitor. */
++static bool
++polaris_scm_io_read(uint32_t pa, uint32_t *value)
++{
++	uint64_t status = polaris_scm_call(
++	    (POLARIS_SCM_SVC_IO << 8) | POLARIS_SCM_IO_READ, 1u,
++	    (uint64_t)pa, 0, 0, 0);
++	if (status != 0) {
++		printf("POLARIS GPU: scm: read %#x refused, status %#llx\n", pa,
++		    (unsigned long long)status);
++		return false;
++	}
++	*value = (uint32_t)polaris_scm_last_result;
++	return true;
++}
++
++/*
++ * Does the monitor answer? The proof is a register we can also read directly:
++ * if both routes return the same word, the call convention is right and the
++ * service is alive, and only then is it worth asking it for the SMMU.
++ */
++static void
++polaris_scm_probe(void)
++{
++	uint32_t direct = 0, via_scm = 0;
++
++	if (polaris_gpu_regs != 0) {
++		direct = polaris_reg_rd(polaris_gpu_regs, POLARIS_GPU_CX_GDSCR);
++	}
++	printf("POLARIS GPU: scm: gpucc cx-gdscr direct %#x\n", direct);
++	if (!polaris_scm_io_read(0x0509106cu, &via_scm)) {
++		printf("POLARIS GPU: scm: the monitor did not perform the read\n");
++		return;
++	}
++	printf("POLARIS GPU: scm: gpucc cx-gdscr via scm %#x (%s)\n", via_scm,
++	    (via_scm == direct) ? "same" : "differs");
++	if (polaris_scm_io_read(0x05040000u, &via_scm)) {
++		printf("POLARIS GPU: scm: smmu idr0 %#x\n", via_scm);
++	}
++	if (polaris_scm_io_read(0x05040004u, &via_scm)) {
++		printf("POLARIS GPU: scm: smmu idr1 %#x\n", via_scm);
++	}
++	if (polaris_scm_io_read(0x05040c14u, &via_scm)) {
++		printf("POLARIS GPU: scm: smmu s2cr5 %#x\n", via_scm);
++	}
++}
++
++/*
+  * Read the GPU SMMU: does it answer, how many streams and context banks does
+  * it report, and what is stream 5 (the GMU's kernel context) currently doing?
+  * Read-only, and every read is announced, because a block that is not clocked
+@@ -890,6 +977,10 @@
+ 		if (PE_parse_boot_argn("polarisgpu_rsc", &rsc, sizeof(rsc)) && rsc == 1) {
+ 			polaris_rsc_probe();
+ 		}
++		int scm = 0;
++		if (PE_parse_boot_argn("polarisgpu_scm", &scm, sizeof(scm)) && scm == 1) {
++			polaris_scm_probe();
++		}
+ 		int smmu = 0;
+ 		if (PE_parse_boot_argn("polarisgpu_smmu", &smmu, sizeof(smmu)) && smmu == 1) {
+ 			polaris_smmu_probe();

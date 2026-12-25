@@ -1,0 +1,48 @@
+--- a/bsd/dev/polaris_gpu.c
++++ b/bsd/dev/polaris_gpu.c
+@@ -70,7 +70,8 @@
+ #define POLARIS_GMU_PDC_PA      0x0b200000UL
+ #define POLARIS_GMU_SIZE        0x00034000UL
+ /* GMU registers by byte offset; the spec numbers them in words (0x0c00 -> 0x3000). */
+-#define POLARIS_GMU_ITCM_START  0x00003000u    /* word 0x0c00: sequential write port */
++#define POLARIS_GMU_ITCM_START  0x00003000u    /* word 0x0c00: the processor's code memory */
++#define POLARIS_GMU_DTCM_START  0x00007000u    /* word 0x1c00: its data memory */
+ #define POLARIS_GMU_CM3_SYSRESET 0x00014000u   /* word 0x5000 */
+ #define POLARIS_GMU_CM3_BOOTCFG  0x00014004u   /* word 0x5001 */
+ #define POLARIS_GMU_CM3_FW_INIT  0x00014070u   /* word 0x501c: (v & 0x1ff) == 0x100 means started */
+@@ -588,19 +589,31 @@
+ 	delay(2 * 1000);
+ 	printf("POLARIS GPU: gmu boot: held in reset (%#x), writing %d bytes to ITCM\n",
+ 	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_CM3_SYSRESET), POLARIS_A630_GMU_FW_SIZE);
++	/*
++	 * The TCM windows are addressed, not streams: the reference driver writes
++	 * block words at consecutive addresses. Writing the same register over and
++	 * over left nothing behind on this part.
++	 */
+ 	for (unsigned i = 0; i < POLARIS_A630_GMU_FW_SIZE; i += 4) {
+ 		uint32_t word = 0;
+ 		memcpy(&word, polaris_a630_gmu_fw + i, 4);
+-		polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_ITCM_START, word);
++		polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_ITCM_START + i, word);
+ 	}
+ 	uint32_t file0 = 0, file1 = 0;
+ 	memcpy(&file0, polaris_a630_gmu_fw, 4);
+ 	memcpy(&file1, polaris_a630_gmu_fw + 4, 4);
+ 	printf("POLARIS GPU: gmu boot: itcm read-back %#x %#x %#x %#x (file %#x %#x)\n",
+ 	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_ITCM_START),
+-	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_ITCM_START),
+-	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_ITCM_START),
+-	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_ITCM_START), file0, file1);
++	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_ITCM_START + 4),
++	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_ITCM_START + 8),
++	    polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_ITCM_START + 12), file0, file1);
++	/* One data-memory round trip, the way the reference driver checks it. */
++	uint32_t dtcm_was = polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_DTCM_START);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_DTCM_START, 0x600d0001);
++	uint32_t dtcm_back = polaris_reg_rd(polaris_gmu_regs, POLARIS_GMU_DTCM_START);
++	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_DTCM_START, dtcm_was);
++	printf("POLARIS GPU: gmu boot: dtcm %#x -> %#x (%s)\n", dtcm_was, dtcm_back,
++	    (dtcm_back == 0x600d0001) ? "holds what is written" : "does not hold");
+ 
+ 	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_CX_FALN_INTF, 1);
+ 	polaris_reg_wr(polaris_gmu_regs, POLARIS_GMU_CX_FAL_INTF, 1);
