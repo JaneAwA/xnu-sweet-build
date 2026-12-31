@@ -1,0 +1,78 @@
+#!/bin/bash
+# 0191: dump open vnode paths for sampled daemons
+set -eu
+python3 - <<'PYEOF'
+import base64, os
+FILES = {
+        'bsd/dev/sweet_sample.c': (
+            'LyoNCiAqIFNXRUVUIHByb2Nlc3Mgc2FtcGxlcjogd2hlcmUgaXMgYSBkYWVtb24gc3R1Y2s/DQog'
+            'Kg0KICogVGhlIHBob25lIGhhcyBubyBkZWJ1Z2dlciBhbmQgZGFlbW9ucyBsb2cgbm93aGVyZSBy'
+            'ZWFkYWJsZS4gRXZlcnkNCiAqIGludGVydmFsIGEga2VybmVsIHRocmVhZCBwcmludHMsIGZvciBl'
+            'YWNoIHByb2Nlc3MgbmFtZWQgaW4gYm9vdC1hcmcNCiAqIHN3ZWV0c2FtcGxlIChjb21tYSBzZXBh'
+            'cmF0ZWQsIGRlZmF1bHQgIlNwcmluZ0JvYXJkLGJhY2tib2FyZGQiOyAiLSIgPSBvZmYpDQogKiBh'
+            'bmQgZm9yIGVhY2ggb2YgaXRzIHRocmVhZHMsIHRoZSB1c2VyIHBjL2xyL3NwIGFuZCBhIGZyYW1l'
+            'LXBvaW50ZXINCiAqIGJhY2t0cmFjZSBhcyAiU01QIG5hbWVbcGlkXSB0TiBwYyAuLi4gbHIgLi4u'
+            'IGJ0IC4uLiIgKGhlYWRlciBsaW5lIHdpdGggdGhlDQogKiBzaGFyZWQgcmVnaW9uIHNsaWRlIGFu'
+            'ZCB0aGUgbWFpbiBiaW5hcnkncyBtYWNoIGhlYWRlciwgdG8gc3ltYm9saWNhdGUNCiAqIHdpdGgg'
+            'dG9vbHMvc3dlZXQtY3Jhc2gucHkpLiBBIHRocmVhZCBibG9ja2VkIGluIGEgc3lzY2FsbCBzaG93'
+            'cyB0aGUNCiAqIHN5c2NhbGwgc3R1YiBpbiBwYyBhbmQgaXRzIGNhbGxlciBpbiBsci9idC4NCiAq'
+            'DQogKiBGaXJzdCBzYW1wbGUgOTAgcyBhZnRlciBzdGFydCwgdGhlbiBldmVyeSAxMjAgcywgNDAg'
+            'c2FtcGxlcyBhdCBtb3N0Lg0KICovDQojaW5jbHVkZSA8c3lzL3BhcmFtLmg+DQojaW5jbHVkZSA8'
+            'c3lzL3N5c3RtLmg+DQojaW5jbHVkZSA8c3lzL3Byb2MuaD4NCiNpbmNsdWRlIDxzeXMvcHJvY19p'
+            'bnRlcm5hbC5oPg0KI2luY2x1ZGUgPHN5cy9maWxlX2ludGVybmFsLmg+DQojaW5jbHVkZSA8c3lz'
+            'L2ZpbGVkZXNjLmg+DQojaW5jbHVkZSA8c3lzL3Zub2RlLmg+DQojaW5jbHVkZSA8a2Vybi90YXNr'
+            'Lmg+DQojaW5jbHVkZSA8a2Vybi90aHJlYWQuaD4NCiNpbmNsdWRlIDxwZXhwZXJ0L3BleHBlcnQu'
+            'aD4NCg0KZXh0ZXJuIHRhc2tfdCBwcm9jX3Rhc2socHJvY190KTsNCmV4dGVybiBpbnQgaHo7DQpl'
+            'eHRlcm4gdm9pZCBzd2VldF9zYW1wbGVfc3RhcnQodm9pZCk7DQoNCi8qIDAxOTE6IGR1bXAgb3Bl'
+            'biB2bm9kZSBwYXRocyBvZiB0aGUgc2FtcGxlZCBkYWVtb25zIHRvIGxvY2F0ZSBmaWxlIHdhaXRz'
+            'LiAqLw0Kc3RhdGljIHZvaWQNCnN3ZWV0X3NhbXBsZV9mZHMocHJvY190IHApDQp7DQoJY2hhciBu'
+            'YW1lWzMyXTsNCglpbnQgZmQsIG5mZDsNCglzdHJ1Y3QgZmlsZWRlc2MgKmZkcCA9ICZwLT5wX2Zk'
+            'Ow0KDQoJcHJvY19uYW1lKHByb2NfcGlkKHApLCBuYW1lLCBzaXplb2YobmFtZSkpOw0KCW5mZCA9'
+            'IGZkcC0+ZmRfbmZpbGVzOw0KCWlmIChuZmQgPiAyNTYpIG5mZCA9IDI1NjsNCglmb3IgKGZkID0g'
+            'MDsgZmQgPCBuZmQ7IGZkKyspIHsNCgkJdm5vZGVfdCB2cCA9IE5VTEw7DQoJCWNoYXIgcGF0aFtN'
+            'QVhQQVRITEVOXTsNCgkJaW50IGxlbiA9IHNpemVvZihwYXRoKTsNCg0KCQlwcm9jX2ZkbG9jayhw'
+            'KTsNCgkJc3RydWN0IGZpbGVwcm9jICpmcCA9IGZkcC0+ZmRfb2ZpbGVzW2ZkXTsNCgkJaWYgKGZw'
+            'ICE9IE5VTEwgJiYgZnAtPmZwX2dsb2IgIT0gTlVMTCAmJg0KCQkgICAgRklMRUdMT0JfRFRZUEUo'
+            'ZnAtPmZwX2dsb2IpID09IERUWVBFX1ZOT0RFKSB7DQoJCQl2cCA9ICh2bm9kZV90KWZnX2dldF9k'
+            'YXRhKGZwLT5mcF9nbG9iKTsNCgkJCWlmICh2cCAhPSBOVUxMICYmIHZub2RlX2dldCh2cCkgIT0g'
+            'MCkgew0KCQkJCXZwID0gTlVMTDsNCgkJCX0NCgkJfQ0KCQlwcm9jX2ZkdW5sb2NrKHApOw0KCQlp'
+            'ZiAodnAgPT0gTlVMTCkgew0KCQkJY29udGludWU7DQoJCX0NCgkJaWYgKHZuX2dldHBhdGgodnAs'
+            'IHBhdGgsICZsZW4pID09IDApIHsNCgkJCXByaW50ZigiU0ZEICVzWyVkXSBmZCAlZCAlc1xuIiwg'
+            'bmFtZSwgcHJvY19waWQocCksIGZkLCBwYXRoKTsNCgkJfQ0KCQl2bm9kZV9wdXQodnApOw0KCX0N'
+            'Cn0NCg0Kc3RhdGljIGNoYXIgc3dlZXRfc2FtcGxlX25hbWVzWzEyOF07DQoNCnN0YXRpYyBib29s'
+            'DQpzd2VldF9zYW1wbGVfd2FudGVkKGNvbnN0IGNoYXIgKm5hbWUpDQp7DQoJc2l6ZV90IG4gPSBz'
+            'dHJsZW4obmFtZSk7DQoJZm9yIChjb25zdCBjaGFyICp0ID0gc3dlZXRfc2FtcGxlX25hbWVzOyAq'
+            'dDspIHsNCgkJY29uc3QgY2hhciAqZW5kID0gc3RyY2hyKHQsICcsJyk7DQoJCXNpemVfdCB0bCA9'
+            'IGVuZCA/IChzaXplX3QpKGVuZCAtIHQpIDogc3RybGVuKHQpOw0KCQlpZiAodGwgPT0gbiAmJiBu'
+            'ID4gMCAmJiBzdHJuY21wKHQsIG5hbWUsIG4pID09IDApIHsNCgkJCXJldHVybiB0cnVlOw0KCQl9'
+            'DQoJCWlmICghZW5kKSB7DQoJCQlicmVhazsNCgkJfQ0KCQl0ID0gZW5kICsgMTsNCgl9DQoJcmV0'
+            'dXJuIGZhbHNlOw0KfQ0KDQpleHRlcm4gdm9pZCBzd2VldF9zYW1wbGVfdGFzayhjb25zdCBjaGFy'
+            'ICpuYW1lLCBpbnQgcGlkLCB0YXNrX3QgdGFzayk7ICAvKiBvc2Ztay9rZXJuL2V4Y2VwdGlvbi5j'
+            'ICovDQoNCnN0YXRpYyBpbnQNCnN3ZWV0X3NhbXBsZV9wcm9jKHByb2NfdCBwLCBfX3VudXNlZCB2'
+            'b2lkICphcmcpDQp7DQoJY2hhciBuYW1lWzMyXTsNCglwcm9jX25hbWUocHJvY19waWQocCksIG5h'
+            'bWUsIHNpemVvZihuYW1lKSk7DQoJaWYgKHN3ZWV0X3NhbXBsZV93YW50ZWQobmFtZSkpIHsNCgkJ'
+            'dGFza190IHRhc2sgPSBwcm9jX3Rhc2socCk7DQoJCWlmICh0YXNrICE9IFRBU0tfTlVMTCkgew0K'
+            'CQkJc3dlZXRfc2FtcGxlX3Rhc2sobmFtZSwgcHJvY19waWQocCksIHRhc2spOw0KCQkJc3dlZXRf'
+            'c2FtcGxlX2ZkcyhwKTsNCgkJfQ0KCX0NCglyZXR1cm4gUFJPQ19SRVRVUk5FRDsNCn0NCg0Kc3Rh'
+            'dGljIHZvaWQNCnN3ZWV0X3NhbXBsZV90aHJlYWQoX191bnVzZWQgdm9pZCAqYXJnLCBfX3VudXNl'
+            'ZCB3YWl0X3Jlc3VsdF90IHdyKQ0Kew0KCXN0YXRpYyBpbnQgY2hhbjsNCglpZiAoIVBFX3BhcnNl'
+            'X2Jvb3RfYXJnbigic3dlZXRzYW1wbGUiLCBzd2VldF9zYW1wbGVfbmFtZXMsIHNpemVvZihzd2Vl'
+            'dF9zYW1wbGVfbmFtZXMpKSkgew0KCQlzdHJsY3B5KHN3ZWV0X3NhbXBsZV9uYW1lcywgIlNwcmlu'
+            'Z0JvYXJkLGJhY2tib2FyZGQiLCBzaXplb2Yoc3dlZXRfc2FtcGxlX25hbWVzKSk7DQoJfQ0KCWlm'
+            'IChzd2VldF9zYW1wbGVfbmFtZXNbMF0gPT0gJy0nKSB7DQoJCXJldHVybjsNCgl9DQoJKHZvaWQp'
+            'dHNsZWVwKCZjaGFuLCBQWkVSTywgInN3ZWV0c21wIiwgOTAgKiBoeik7DQoJZm9yIChpbnQgaSA9'
+            'IDA7IGkgPCA0MDsgaSsrKSB7DQoJCXByaW50ZigiU01QIC0tLSBzYW1wbGUgJWRcbiIsIGkpOw0K'
+            'CQlwcm9jX2l0ZXJhdGUoUFJPQ19BTExQUk9DTElTVCwgc3dlZXRfc2FtcGxlX3Byb2MsIE5VTEws'
+            'IE5VTEwsIE5VTEwpOw0KCQkodm9pZCl0c2xlZXAoJmNoYW4sIFBaRVJPLCAic3dlZXRzbXAiLCAx'
+            'MjAgKiBoeik7DQoJfQ0KfQ0KDQp2b2lkDQpzd2VldF9zYW1wbGVfc3RhcnQodm9pZCkNCnsNCgl0'
+            'aHJlYWRfdCB0aHJlYWQ7DQoJaWYgKGtlcm5lbF90aHJlYWRfc3RhcnQoc3dlZXRfc2FtcGxlX3Ro'
+            'cmVhZCwgTlVMTCwgJnRocmVhZCkgPT0gS0VSTl9TVUNDRVNTKSB7DQoJCXRocmVhZF9kZWFsbG9j'
+            'YXRlKHRocmVhZCk7DQoJfQ0KfQ0K'
+        ),
+}
+for path, chunks in FILES.items():
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    data = base64.b64decode("".join(chunks))
+    with open(path, 'wb') as out: out.write(data)
+    print("0191 staged", path, len(data))
+PYEOF
